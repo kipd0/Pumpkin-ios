@@ -30,6 +30,7 @@ enum Status {
 
 struct Session {
     status: Status,
+    reserved: bool,
     server: Option<Arc<Server>>,
     commands: Option<mpsc::Sender<String>>,
     panicked: bool,
@@ -37,6 +38,7 @@ struct Session {
 
 static SESSION: Mutex<Session> = Mutex::new(Session {
     status: Status::Stopped,
+    reserved: false,
     server: None,
     commands: None,
     panicked: false,
@@ -224,9 +226,15 @@ fn run(documents: &Path) -> Result<()> {
         .context("start Tokio")?;
 
     runtime.block_on(async {
+        if session().status == Status::Stopping {
+            log_line("[iOS] Startup cancelled before loading configuration", true);
+            return Ok(());
+        }
         log_line("[iOS] Loading Pumpkin configuration", true);
         let mut config = PumpkinConfig::load(documents);
         config.advanced.plugins.enabled = false;
+        config.advanced.update_checker.enabled = false;
+        config.telemetry.enabled = false;
         // Apple's multicast entitlement is separate from local TCP/UDP access.
         config.advanced.networking.lan_broadcast.enabled = false;
         // The desktop management API has a process-exiting restart command.
@@ -288,25 +296,44 @@ fn run(documents: &Path) -> Result<()> {
     })
 }
 
-/// Runs on the launcher's worker thread until the server and its runtime have stopped.
+/// Reserves the server slot before handing startup to a worker.
+#[unsafe(no_mangle)]
+pub extern "C" fn pumpkin_ios_prepare() -> bool {
+    let mut active = session();
+    if !matches!(active.status, Status::Stopped | Status::Failed) {
+        return false;
+    }
+    active.status = Status::Starting;
+    active.panicked = false;
+    active.reserved = true;
+    true
+}
+
+/// Runs on the launcher's worker until the server and its runtime have stopped.
 ///
 /// # Safety
-/// documents must point to a valid NUL-terminated UTF-8 path for the duration of this call.
+/// documents must point to a valid NUL-terminated UTF-8 path for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pumpkin_ios_run(documents: *const c_char) -> i32 {
     {
         let mut active = session();
-        if !matches!(active.status, Status::Stopped | Status::Failed) {
+        if !active.reserved {
             return 2;
         }
-        active.status = Status::Starting;
-        active.panicked = false;
+        active.reserved = false;
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         anyhow::ensure!(!documents.is_null(), "missing Documents directory");
         // SAFETY: The pointer contract is upheld by the Swift caller.
-        let path = unsafe { CStr::from_ptr(documents) }.to_str()?;
-        run(Path::new(path))
+        let path = unsafe { CStr::from_ptr(documents) }.to_str()?.to_owned();
+        // GCD worker queues have smaller stacks than the server startup needs.
+        thread::Builder::new()
+            .name("Pumpkin-Server".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || run(Path::new(&path)))
+            .context("start the Pumpkin thread")?
+            .join()
+            .map_err(|_| anyhow::anyhow!("Pumpkin thread panicked"))?
     }));
 
     if let Ok(Err(error)) = &result {

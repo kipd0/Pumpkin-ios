@@ -50,7 +50,7 @@ targets:
           - -framework
           - CoreFoundation
           - -framework
-          - CoreServices
+          - IOKit
           - -lresolv
 schemes:
   Pumpkin:

@@ -6,7 +6,7 @@ Start the server in Pumpkin. With default settings, connect from Java Edition 26
 
 Server files are under **Files → On My iPad → Pumpkin**. Stop the server before editing configuration or world data. Stop also saves player data and worlds. The app requests the same save when backgrounded, using the finite background time granted by iOS. Keep Pumpkin in the foreground during play.
 
-Use **Export Logs** for the current `logs/latest.log`. Starting another session archives the earlier log as `logs/session-*.log`. Plugin files can be kept in `plugins/`. Plugin execution, multicast LAN discovery, and the desktop management endpoint are disabled in this build. Direct Minecraft connections require no JIT.
+Use **Export Logs** for the current `logs/latest.log`. Starting another session archives the earlier log as `logs/session-*.log`. Plugin files can be kept in `plugins/`. Plugin execution, multicast LAN discovery, the desktop management endpoint, update checks, and telemetry are disabled in this build. Direct Minecraft connections require no JIT.
 
 ## Source and references
 

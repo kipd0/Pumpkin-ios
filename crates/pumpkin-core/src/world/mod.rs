@@ -833,6 +833,11 @@ impl World {
         }
 
         self.level.shutdown().await;
+
+        // These references point back to this world. Drop them after the final save so
+        // an embedded server can release the old world before opening a new one.
+        self.level.world_portal.store(Arc::new(None));
+        self.entities.store(Arc::new(Vec::new()));
     }
 
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is

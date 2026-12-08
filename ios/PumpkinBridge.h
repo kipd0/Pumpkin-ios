@@ -9,6 +9,7 @@ enum {
     PumpkinFailed
 };
 
+bool pumpkin_ios_prepare(void);
 int32_t pumpkin_ios_run(const char *documents);
 int32_t pumpkin_ios_status(void);
 bool pumpkin_ios_stop(void);

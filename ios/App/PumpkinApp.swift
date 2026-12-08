@@ -42,7 +42,7 @@ final class Launcher: ObservableObject {
     }
 
     func start() {
-        guard !working else { return }
+        guard !working, pumpkin_ios_prepare() else { return }
         working = true
         stopRequested = false
         notice = nil
@@ -102,9 +102,7 @@ final class Launcher: ObservableObject {
 
     func refresh() {
         if working {
-            if stopRequested {
-                _ = pumpkin_ios_stop()
-            } else {
+            if !stopRequested {
                 let actual = pumpkin_ios_status()
                 if actual == Int32(PumpkinStarting) || actual == Int32(PumpkinRunning) || actual == Int32(PumpkinStopping) {
                     status = actual

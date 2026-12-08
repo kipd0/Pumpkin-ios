@@ -42,11 +42,14 @@ jobs:
       - name: Link and package the unsigned launcher
         run: |
           set -o pipefail
+          native_libs=$(sed -n 's/.*native-static-libs: //p' ios-rust.log | tail -n 1)
+          test -n "$native_libs"
           cd ios
           xcodegen generate
           xcodebuild -project Pumpkin.xcodeproj -scheme Pumpkin -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath Build/Derived \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            OTHER_LDFLAGS="-lpumpkin_ios $native_libs" build \
             2>&1 | tee ../ios-xcode.log
           app=Build/Derived/Build/Products/Release-iphoneos/Pumpkin.app
           test "$(lipo -archs "$app/Pumpkin")" = arm64

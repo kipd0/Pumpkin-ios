@@ -343,6 +343,7 @@ impl PumpkinServer {
         if result.is_err() {
             // End what `Server::new` and `setup` already spawned, so the host keeps a clean process
             server.stop();
+            server.shutdown().await;
         }
         result
     }
