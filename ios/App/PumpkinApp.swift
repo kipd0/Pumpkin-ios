@@ -199,12 +199,8 @@ struct LauncherView: View {
                 .onChange(of: launcher.console) { proxy.scrollTo("end", anchor: .bottom) }
             }
             HStack {
-                TextField("Server command", text: $command)
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.send)
-                    .onSubmit(send)
+                ConsoleCommandField(text: $command, enabled: launcher.canSend, submit: send)
+                    .frame(height: 36)
                 Button("Send", action: send)
                     .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -319,6 +315,49 @@ struct MonitorView: View {
                 sample()
                 try? await Task.sleep(for: .seconds(2))
             }
+        }
+    }
+}
+
+private struct ConsoleCommandField: UIViewRepresentable {
+    @Binding var text: String
+    let enabled: Bool
+    let submit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "Server command"
+        field.borderStyle = .roundedRect
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.returnKeyType = .send
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if field.text != text { field.text = text }
+        field.isEnabled = enabled
+        if !enabled && field.isFirstResponder { field.resignFirstResponder() }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: ConsoleCommandField
+        init(_ parent: ConsoleCommandField) { self.parent = parent }
+
+        @objc func changed(_ field: UITextField) {
+            parent.text = field.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            guard parent.enabled else { return false }
+            parent.submit()
+            // Returning false prevents UIKit from dismissing the keyboard.
+            return false
         }
     }
 }
