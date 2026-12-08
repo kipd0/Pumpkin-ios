@@ -1,0 +1,70 @@
+name: Pumpkin iOS IPA
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up the iOS toolchain
+        run: |
+          rustup show
+          rustup target add aarch64-apple-ios
+          xcodebuild -version
+          brew install xcodegen
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pumpkin-ios-arm64
+      - name: Build native Pumpkin
+        run: |
+          set -o pipefail
+          cargo rustc --locked --release -p pumpkin-ios --target aarch64-apple-ios \
+            -- --print=native-static-libs 2>&1 | tee ios-rust.log
+          mkdir -p ios/Build/rust
+          cp target/aarch64-apple-ios/release/libpumpkin_ios.a ios/Build/rust/
+      - name: Link and package the unsigned launcher
+        run: |
+          set -o pipefail
+          cd ios
+          xcodegen generate
+          xcodebuild -project Pumpkin.xcodeproj -scheme Pumpkin -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath Build/Derived \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build \
+            2>&1 | tee ../ios-xcode.log
+          app=Build/Derived/Build/Products/Release-iphoneos/Pumpkin.app
+          test "$(lipo -archs "$app/Pumpkin")" = arm64
+          xcrun vtool -show-build "$app/Pumpkin" | grep -E 'platform IOS$'
+          test ! -d "$app/_CodeSignature"
+          for key in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
+            test "$(/usr/libexec/PlistBuddy -c "Print :$key" "$app/Info.plist")" = true
+          done
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$app/Info.plist"
+          cp ../LICENSE "$app/LICENSE.txt"
+          mkdir -p Build/package/Payload
+          ditto "$app" Build/package/Payload/Pumpkin.app
+          cd Build/package
+          zip -qry ../../../Pumpkin.ipa Payload
+          unzip -tq ../../../Pumpkin.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Pumpkin
+          path: Pumpkin.ipa
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: iOS-build-logs
+          path: ios-*.log

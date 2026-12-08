@@ -3205,6 +3205,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-ios"
+version = "0.2.2+26.3-26.63"
+dependencies = [
+ "anyhow",
+ "libc",
+ "pumpkin-config",
+ "pumpkin-core",
+ "rustls",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "pumpkin-macros"
 version = "0.2.2+26.3-26.63"
 dependencies = [

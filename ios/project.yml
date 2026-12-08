@@ -1,0 +1,59 @@
+name: Pumpkin
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ARCHS: arm64
+targets:
+  Pumpkin:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - App
+    info:
+      path: Build/Info.plist
+      properties:
+        CFBundleDisplayName: Pumpkin
+        LSRequiresIPhoneOS: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: Pumpkin uses your local network so Minecraft players can connect to your server.
+        UIRequiredDeviceCapabilities: [arm64]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.kipd0.pumpkin
+        MARKETING_VERSION: "0.2.2"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_OBJC_BRIDGING_HEADER: PumpkinBridge.h
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/Build/rust
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lpumpkin_ios
+          - -framework
+          - Security
+          - -framework
+          - SystemConfiguration
+          - -framework
+          - CoreFoundation
+          - -framework
+          - CoreServices
+          - -lresolv
+schemes:
+  Pumpkin:
+    build:
+      targets:
+        Pumpkin: all

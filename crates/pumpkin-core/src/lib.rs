@@ -315,6 +315,7 @@ pub struct PumpkinServer {
     /// Whether this instance owns the process: on shutdown, a standalone server also stops the
     /// process, while an embedded server only ends its own world.
     standalone: bool,
+    ticker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl PumpkinServer {
@@ -394,15 +395,14 @@ impl PumpkinServer {
             }
         }
 
-        // Ticker
-        {
+        let ticker = {
             let ticker_server = server.clone();
             std::thread::Builder::new()
                 .name("Server-Ticker".into())
                 .spawn(move || {
                     Ticker::run(&ticker_server);
                 })
-                .map_err(ServerSetupError::TickerSpawn)?;
+                .map_err(ServerSetupError::TickerSpawn)?
         };
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
@@ -412,6 +412,7 @@ impl PumpkinServer {
             tcp_listener,
             nethernet_listener,
             standalone,
+            ticker: std::sync::Mutex::new(Some(ticker)),
         })
     }
 
@@ -484,6 +485,10 @@ impl PumpkinServer {
                 })
             }
         }
+    }
+
+    pub async fn run_console_command(&self, command: String) {
+        run_console_command(&self.server, command).await;
     }
 
     pub async fn init_plugins(&self) -> std::time::Duration {
@@ -600,6 +605,13 @@ impl PumpkinServer {
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
+        self.server.stop();
+        let ticker = self.ticker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(ticker) = ticker
+            && !matches!(tokio::task::spawn_blocking(move || ticker.join()).await, Ok(Ok(())))
+        {
+            error!("Server ticker failed before shutdown");
+        }
 
         if let Err(e) = self
             .server
@@ -771,6 +783,19 @@ impl PumpkinServer {
     }
 }
 
+async fn run_console_command(server: &Arc<Server>, command: String) {
+    let event = server
+        .plugin_manager
+        .fire(server, ServerCommandEvent::new(command.clone()))
+        .await;
+    if !event.cancelled {
+        server.command_dispatcher.load().handle_command(
+            &command::CommandSender::Console.into_source(server),
+            &command,
+        );
+    }
+}
+
 fn setup_stdin_console(server: &Arc<Server>) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     std::thread::spawn(move || {
@@ -808,14 +833,7 @@ fn setup_stdin_console(server: &Arc<Server>) {
             let Some(command) = command else {
                 break;
             };
-            let mut event = ServerCommandEvent::new(command.clone());
-            event = server_clone.plugin_manager.fire(&server_clone, event).await;
-            if !event.cancelled {
-                server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console.into_source(&server_clone),
-                    command.as_str(),
-                );
-            }
+            run_console_command(&server_clone, command).await;
         }
     });
 }
@@ -880,14 +898,7 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             };
 
             if let Some(line) = result {
-                let mut event = ServerCommandEvent::new(line.clone());
-                event = server.plugin_manager.fire(&server, event).await;
-                if !event.cancelled {
-                    server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console.into_source(&server),
-                        &line,
-                    );
-                }
+                run_console_command(&server, line).await;
                 let _ = tx_reply.send(1).await;
             } else {
                 break;
