@@ -8,9 +8,9 @@ use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_config::networking::compression::CompressionInfo;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_java_multiversion::{packet::translator::PacketTranslator, translates};
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
-    codec::var_int::VarInt,
     java::{
         client::config::CConfigDisconnect,
         client::login::CLoginDisconnect,
@@ -24,7 +24,7 @@ use pumpkin_protocol::{
         },
     },
     packet::MultiVersionJavaPacket,
-    ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt, ReadingError},
+    ser::{NetworkReadExt, NetworkReadSliceExt, ReadingError},
 };
 use pumpkin_util::{Hand, text::TextComponent, version::JavaMinecraftVersion};
 use tokio::{
@@ -220,7 +220,7 @@ impl PendingConnection {
         self.server.upgrade()
     }
 
-    /// Encoded as 26.3. `JavaConnectionPacketSentEvent` can rewrite it.
+    /// Encodes the current packet before applying connection translation.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
         let mut packet_buf = Vec::new();
         if let Err(err) =
@@ -250,87 +250,89 @@ impl PendingConnection {
         }
     }
 
-    fn frame_raw_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
-        let mut framed = Vec::with_capacity(5 + payload.len());
-        framed.write_var_int(&VarInt(packet_id)).ok()?;
-        framed.extend_from_slice(payload);
-        Some(framed.into())
-    }
-
-    /// `JavaConnectionPacketSentEvent` with the 26.3 packet. `(None, extras)` when cancelled.
     async fn translate_outgoing(&self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
-        let Some(server) = self.translating_server() else {
-            return (Some(packet_data), Vec::new());
-        };
-        if !server
-            .plugin_manager
-            .has_handlers::<JavaConnectionPacketSentEvent>()
-        {
+        let state = self.connection_state.load();
+        let version = self.version.load();
+        let native = translates(version) && !matches!(state, ConnectionState::Status);
+        let plugin_server = self.translating_server().filter(|server| {
+            server
+                .plugin_manager
+                .has_handlers::<JavaConnectionPacketSentEvent>()
+        });
+        if !native && plugin_server.is_none() {
             return (Some(packet_data), Vec::new());
         }
 
         let mut reader = &packet_data[..];
         let Ok(packet_id) = reader.get_var_int() else {
-            return (Some(packet_data), Vec::new());
+            return (None, Vec::new());
         };
         let payload = packet_data.slice(packet_data.len() - reader.len()..);
-        let mut event = JavaConnectionPacketSentEvent::new(
-            self.id,
-            self.version.load(),
-            self.connection_state.load(),
-            packet_id.0,
-            payload,
-        );
-        event = server.plugin_manager.fire(&server, event).await;
-        let extras = event
-            .extra_packets
-            .iter()
-            .filter_map(|(id, payload)| Self::frame_raw_packet(*id, payload))
-            .collect();
-        if event.cancelled {
-            return (None, extras);
-        }
-
-        (
-            Self::frame_raw_packet(event.packet_id, &event.payload),
-            extras,
-        )
+        let (id, payload, extras) = if let Some(server) = plugin_server {
+            let event =
+                JavaConnectionPacketSentEvent::new(self.id, version, state, packet_id.0, payload);
+            let event = server.plugin_manager.fire(&server, event).await;
+            let extras = event
+                .extra_packets
+                .iter()
+                .filter_map(|(id, payload)| super::frame_packet(*id, payload))
+                .collect();
+            if event.cancelled {
+                return (None, extras);
+            }
+            (event.packet_id, event.payload, extras)
+        } else {
+            (packet_id.0, payload, Vec::new())
+        };
+        let framed = if native {
+            PacketTranslator::translate_connection_outgoing(state, id, &payload, version)
+                .and_then(|(id, payload)| super::frame_packet(id, &payload))
+        } else {
+            super::frame_packet(id, &payload)
+        };
+        (framed, extras)
     }
 
-    /// `JavaConnectionPacketReceivedEvent` with the client's packet; handlers rewrite it to 26.3.
-    /// `None` when cancelled.
     async fn translate_incoming(&self, packet: &RawPacket) -> Option<RawPacket> {
-        let unchanged = || RawPacket {
-            id: packet.id,
-            payload: packet.payload.clone(),
-        };
-        let Some(server) = self.translating_server() else {
-            return Some(unchanged());
-        };
-        if !server
-            .plugin_manager
-            .has_handlers::<JavaConnectionPacketReceivedEvent>()
+        let state = self.connection_state.load();
+        let version = self.version.load();
+        let (id, payload) = if translates(version)
+            && !matches!(state, ConnectionState::HandShake | ConnectionState::Status)
         {
-            return Some(unchanged());
-        }
+            let (id, payload) = PacketTranslator::translate_connection_incoming(
+                state,
+                packet.id,
+                &packet.payload,
+                version,
+            )?;
+            let payload = match payload {
+                std::borrow::Cow::Borrowed(_) => packet.payload.clone(),
+                std::borrow::Cow::Owned(payload) => payload.into(),
+            };
+            (id, payload)
+        } else {
+            (packet.id, packet.payload.clone())
+        };
 
-        let mut event = JavaConnectionPacketReceivedEvent::new(
-            self.id,
-            self.version.load(),
-            self.connection_state.load(),
-            packet.id,
-            packet.payload.clone(),
-        );
-        event = server.plugin_manager.fire(&server, event).await;
-        (!event.cancelled).then(|| RawPacket {
-            id: event.packet_id,
-            payload: event.payload,
-        })
+        if let Some(server) = self.translating_server().filter(|server| {
+            server
+                .plugin_manager
+                .has_handlers::<JavaConnectionPacketReceivedEvent>()
+        }) {
+            let event =
+                JavaConnectionPacketReceivedEvent::new(self.id, version, state, id, payload);
+            let event = server.plugin_manager.fire(&server, event).await;
+            return (!event.cancelled).then_some(RawPacket {
+                id: event.packet_id,
+                payload: event.payload,
+            });
+        }
+        Some(RawPacket { id, payload })
     }
 
     pub async fn kick(&mut self, reason: TextComponent) {
         match self.connection_state.load() {
-            ConnectionState::Login => {
+            ConnectionState::Login | ConnectionState::Transfer => {
                 self.send_packet_now(&CLoginDisconnect::new(
                     serde_json::to_string(&reason.0).unwrap_or_else(|_| String::new()),
                 ))

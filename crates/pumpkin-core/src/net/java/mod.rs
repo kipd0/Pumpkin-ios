@@ -9,6 +9,7 @@ use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation;
+use pumpkin_java_multiversion::{Viewer, packet::translator::PacketTranslator};
 use pumpkin_protocol::java::server::play::{
     SAttack, SBlockEntityTagQuery, SBundleItemSelected, SChangeDifficulty, SChangeGameMode,
     SChatAck, SChatCommand, SChatCommandSigned, SChatMessage, SChunkBatch, SClickSlot,
@@ -96,10 +97,9 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 #[repr(C)]
 pub struct JavaClient {
     pub id: u64,
-    /// The protocol the client speaks. Play packets are always encoded/decoded as
-    /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
-    /// for a plugin that converts them.
+    /// The wire protocol the client speaks. Game handlers use the current protocol.
     pub version: AtomicCell<JavaMinecraftVersion>,
+    translation: Option<Viewer>,
     /// The client's game profile information. Direct field (lock-free).
     pub gameprofile: GameProfile,
     /// The client's configuration settings. Lock-free `ArcSwap`.
@@ -188,6 +188,7 @@ impl JavaClient {
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
+            translation: Viewer::new(pending.version.load()),
             version: pending.version,
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
@@ -522,52 +523,72 @@ impl JavaClient {
         }
     }
 
-    /// `PacketSentEvent` for clients the multiversion plugin admitted below
-    /// `CURRENT_MC_VERSION`: it gets the 26.3 id + payload and rewrites both.
-    /// The packet is `None` when cancelled; the extra packets are sent either way.
-    ///
-    /// For clients on `CURRENT_MC_VERSION` the event is fired as a read-only observation
-    /// (cancellable) for packets in the play state when `observe` is set, so packet-level
-    /// plugins (anti-cheats, protocol libraries) see every outbound packet. `observe` is
-    /// `false` for packets a plugin injected itself, to avoid echoing them back.
+    /// Observes current-format packets before translating them to the client's wire protocol.
     fn translate_outgoing(&self, packet_data: Bytes, observe: bool) -> (Option<Bytes>, Vec<Bytes>) {
-        let current_version = self.version.load() == CURRENT_MC_VERSION;
-        if current_version
-            && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
-        {
+        let version = self.version.load();
+        let current_version = version == CURRENT_MC_VERSION;
+        let state = self.connection_state.load();
+        if current_version && (!observe || state != ConnectionState::Play) {
             return (Some(packet_data), Vec::new());
         }
-        let player = self.player.load_full();
-        let Some(player) = player.as_ref() else {
-            return (Some(packet_data), Vec::new());
-        };
-        let Some(server) = player.world().server.upgrade() else {
-            return (Some(packet_data), Vec::new());
-        };
-        if !server.plugin_manager.has_handlers::<PacketSentEvent>() {
+
+        let hooks = self
+            .player
+            .load_full()
+            .as_ref()
+            .as_ref()
+            .and_then(|player| {
+                let server = player.world().server.upgrade()?;
+                server
+                    .plugin_manager
+                    .has_handlers::<PacketSentEvent>()
+                    .then(|| (server, player.clone()))
+            });
+        if self.translation.is_none() && hooks.is_none() {
             return (Some(packet_data), Vec::new());
         }
 
         let mut reader = &packet_data[..];
         let Ok(packet_id) = reader.get_var_int() else {
-            return (Some(packet_data), Vec::new());
+            return (None, Vec::new());
         };
         let payload = packet_data.slice(packet_data.len() - reader.len()..);
-        let mut event = PacketSentEvent::new_raw(player.clone(), packet_id.0, payload);
-        event = server.plugin_manager.fire_blocking(&server, event);
-
-        let extras = event
-            .extra_packets
-            .iter()
-            .filter_map(|(id, payload)| frame_packet(*id, payload))
-            .collect();
-        if event.cancelled {
-            return (None, extras);
-        }
+        let (id, payload, mut extras) = if let Some((server, player)) = hooks {
+            let event = PacketSentEvent::new_raw(player, packet_id.0, payload);
+            let event = server.plugin_manager.fire_blocking(&server, event);
+            let extras = event
+                .extra_packets
+                .iter()
+                .filter_map(|(id, payload)| frame_packet(*id, payload))
+                .collect();
+            if event.cancelled {
+                return (None, extras);
+            }
+            (event.packet_id, event.payload, extras)
+        } else {
+            (packet_id.0, payload, Vec::new())
+        };
         if current_version {
             return (Some(packet_data), extras);
         }
-        (frame_packet(event.packet_id, &event.payload), extras)
+        let framed = match &self.translation {
+            Some(viewer) if state == ConnectionState::Play => viewer
+                .outgoing(id, &payload, version)
+                .and_then(|((id, payload), extra)| {
+                    if let Some((extra_id, extra_payload)) = extra
+                        && let Some(extra) = frame_packet(extra_id, &extra_payload)
+                    {
+                        extras.insert(0, extra);
+                    }
+                    frame_packet(id, &payload)
+                }),
+            Some(_) => {
+                PacketTranslator::translate_connection_outgoing(state, id, &payload, version)
+                    .and_then(|(id, payload)| frame_packet(id, &payload))
+            }
+            None => frame_packet(id, &payload),
+        };
+        (framed, extras)
     }
 
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {
@@ -875,8 +896,29 @@ impl JavaClient {
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<(), Box<dyn PumpkinError>> {
-        // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
+        let translated;
+        let packet = if self.translation.is_some() {
+            let Some((id, payload)) = PacketTranslator::translate_incoming_packet(
+                packet.id,
+                &packet.payload,
+                self.version.load(),
+                || {
+                    let entity = &player.living_entity.entity;
+                    (entity.yaw.load(), entity.pitch.load())
+                },
+            ) else {
+                return Ok(());
+            };
+            let payload = match payload {
+                std::borrow::Cow::Borrowed(_) => packet.payload.clone(),
+                std::borrow::Cow::Owned(payload) => payload.into(),
+            };
+            translated = RawPacket { id, payload };
+            &translated
+        } else {
+            packet
+        };
 
         let event_payload;
         let (packet_id, mut payload) = if server

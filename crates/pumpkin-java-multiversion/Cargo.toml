@@ -1,0 +1,26 @@
+[package]
+name = "pumpkin-java-multiversion"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Pumpkin Developer"]
+description = "Native Minecraft Java protocol translation for Pumpkin"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+pumpkin-protocol.workspace = true
+pumpkin-util.workspace = true
+pumpkin-nbt.workspace = true
+pumpkin-data.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+uuid.workspace = true
+phf = { workspace = true, features = ["macros"] }
+
+[build-dependencies]
+pumpkin-nbt.workspace = true
+serde_json.workspace = true
+reqwest = { workspace = true, features = ["blocking", "http2"] }
+rustls.workspace = true
+zip.workspace = true

@@ -20,6 +20,10 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
       - name: Set up the iOS toolchain
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
@@ -69,6 +73,10 @@ jobs:
           done
           /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$app/Info.plist"
           cp ../LICENSE "$app/LICENSE.txt"
+          translation=../crates/pumpkin-java-multiversion
+          mkdir -p "$app/Licenses/JavaMultiversion"
+          cp "$translation/README.md" "$translation/LICENSE-MIT" "$translation/LICENSE-APACHE" \
+            "$translation/assets/NOTICE.md" "$app/Licenses/JavaMultiversion/"
           mkdir -p Build/package/Payload
           ditto "$app" Build/package/Payload/Pumpkin.app
           cd Build/package

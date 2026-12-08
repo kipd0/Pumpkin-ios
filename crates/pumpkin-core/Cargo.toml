@@ -15,6 +15,7 @@ doctest = false
 arc-swap.workspace = true
 rayon.workspace = true
 pumpkin-util.workspace = true
+pumpkin-java-multiversion = { path = "../pumpkin-java-multiversion" }
 pumpkin-auth.workspace = true
 pumpkin-nbt.workspace = true
 pumpkin-config.workspace = true

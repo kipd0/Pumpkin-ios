@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/pumpkin",
     "crates/pumpkin-ios",
+    "crates/pumpkin-java-multiversion",
     "crates/pumpkin-core",
     "crates/pumpkin-api-macros",
     "crates/pumpkin-auth",

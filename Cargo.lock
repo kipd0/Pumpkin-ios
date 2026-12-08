@@ -3095,6 +3095,7 @@ dependencies = [
  "pumpkin-data",
  "pumpkin-gametest",
  "pumpkin-inventory",
+ "pumpkin-java-multiversion",
  "pumpkin-macros",
  "pumpkin-nbt",
  "pumpkin-protocol",
@@ -3216,6 +3217,24 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "pumpkin-java-multiversion"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "phf",
+ "pumpkin-data",
+ "pumpkin-nbt",
+ "pumpkin-protocol",
+ "pumpkin-util",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -3725,6 +3744,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

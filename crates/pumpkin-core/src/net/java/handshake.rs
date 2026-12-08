@@ -31,7 +31,7 @@ impl PendingConnection {
         }
         if self.connection_state.load() != ConnectionState::Status {
             let protocol = version;
-            // A plugin translating this version (see `register_java_versions`) admits it.
+            // Both native translators and registered plugins can admit a protocol.
             if server
                 .plugin_manager
                 .java_versions
