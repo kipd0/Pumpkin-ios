@@ -624,7 +624,7 @@ fn sections(
             out.write_i16_be(fluid_count).ok()?;
         }
         let block_longs = palette::translate(&mut data, &mut out, &blocks, palette_format)?;
-        let biome_longs = palette::translate(&mut data, &mut out, biomes, palette_format)?;
+        let biome_longs = palette::translate(&mut data, &mut out, &biomes, palette_format)?;
         storage_len_bytes +=
             VarInt(block_longs as i32).written_size() + VarInt(biome_longs as i32).written_size();
     }
