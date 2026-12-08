@@ -26,9 +26,18 @@ jobs:
           rustc --version
           xcodebuild -version
           brew install xcodegen
+      - name: Type-check the Swift launcher
+        run: |
+          set -o pipefail
+          xcrun --sdk iphoneos swiftc -typecheck -parse-as-library -swift-version 5 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 \
+            -import-objc-header ios/PumpkinBridge.h ios/App/PumpkinApp.swift \
+            2>&1 | tee ios-swift.log
       - uses: Swatinem/rust-cache@v2
         with:
           key: pumpkin-ios-arm64
+          cache-on-failure: true
+          cache-workspace-crates: true
       - name: Build native Pumpkin
         run: |
           set -o pipefail

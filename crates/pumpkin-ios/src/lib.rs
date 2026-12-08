@@ -1,6 +1,8 @@
 //! In-process launcher bridge. Inspired by the GPL-3.0 Pumpkin-homerun and
 //! pocketgpu mobile integrations. The app owns the process and its console.
 
+#![cfg(unix)]
+
 use std::{
     ffi::{CStr, c_char},
     fs::{self, File, OpenOptions},
@@ -253,10 +255,10 @@ fn run(documents: &Path) -> Result<()> {
         .await
         .context("initialize Pumpkin")?;
 
-        if let Some(listener) = &server.tcp_listener {
-            if let Ok(address) = listener.local_addr() {
-                tracing::info!("Java server listening on {address}");
-            }
+        if let Some(listener) = &server.tcp_listener
+            && let Ok(address) = listener.local_addr()
+        {
+            tracing::info!("Java server listening on {address}");
         }
 
         let (sender, mut receiver) = mpsc::channel(32);
@@ -315,12 +317,8 @@ pub extern "C" fn pumpkin_ios_prepare() -> bool {
 /// documents must point to a valid NUL-terminated UTF-8 path for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pumpkin_ios_run(documents: *const c_char) -> i32 {
-    {
-        let mut active = session();
-        if !active.reserved {
-            return 2;
-        }
-        active.reserved = false;
+    if !std::mem::take(&mut session().reserved) {
+        return 2;
     }
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         anyhow::ensure!(!documents.is_null(), "missing Documents directory");
