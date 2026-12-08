@@ -39,6 +39,14 @@ impl TickSchedule {
     }
 }
 
+#[cfg(target_os = "ios")]
+static MONITOR: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+
+#[cfg(target_os = "ios")]
+pub fn monitor_sample() -> (u64, u64) {
+    *MONITOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub struct Ticker;
 
 impl Ticker {
@@ -121,6 +129,12 @@ impl Ticker {
             }
 
             server.update_tick_times(tick_duration_nanos);
+            #[cfg(target_os = "ios")]
+            {
+                let mut sample = MONITOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                sample.0 += 1;
+                sample.1 += (elapsed_nanos(base) - tick_start_nanos).max(0) as u64;
+            }
 
             if server.stop_token.is_cancelled() {
                 break 'ticker;

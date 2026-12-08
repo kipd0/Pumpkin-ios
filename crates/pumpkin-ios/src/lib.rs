@@ -391,3 +391,16 @@ pub unsafe extern "C" fn pumpkin_ios_command(command: *const c_char) -> bool {
             .as_ref()
             .is_some_and(|sender| sender.try_send(command.to_owned()).is_ok())
 }
+
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn pumpkin_ios_metrics() -> MonitorSample {
+    let (ticks, nanos) = pumpkin_core::server::ticker::monitor_sample();
+    MonitorSample { ticks, nanos }
+}
+
+#[repr(C)]
+pub struct MonitorSample {
+    ticks: u64,
+    nanos: u64,
+}

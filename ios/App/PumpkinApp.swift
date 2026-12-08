@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Darwin
 
 @main
 @MainActor
@@ -17,6 +18,8 @@ final class Launcher: ObservableObject {
     @Published private(set) var console = ""
     @Published var notice: String?
     @Published var sharedLog: SharedLog?
+    @Published private(set) var uptimeStart: TimeInterval?
+
 
     private let documents = URL.documentsDirectory
     private let worker = DispatchQueue(label: "Pumpkin.Server", qos: .userInitiated)
@@ -83,6 +86,7 @@ final class Launcher: ObservableObject {
 
     private func finished(_ result: Int32) {
         working = false
+        uptimeStart = nil
         stopRequested = false
         UIApplication.shared.isIdleTimerDisabled = false
         endBackgroundTask()
@@ -105,6 +109,7 @@ final class Launcher: ObservableObject {
             if !stopRequested {
                 let actual = pumpkin_ios_status()
                 if actual == Int32(PumpkinStarting) || actual == Int32(PumpkinRunning) || actual == Int32(PumpkinStopping) {
+                    if actual == Int32(PumpkinRunning) && uptimeStart == nil { uptimeStart = ProcessInfo.processInfo.systemUptime }
                     status = actual
                 }
             }
@@ -164,6 +169,7 @@ struct SystemShareSheet: UIViewControllerRepresentable {
 struct LauncherView: View {
     @ObservedObject var launcher: Launcher
     @State private var command = ""
+    @State private var showMonitor = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -176,6 +182,7 @@ struct LauncherView: View {
                 Button("Stop Server") { launcher.stop("Stop Server requested") }
                     .disabled(!launcher.canStop)
                 Button("Export Logs", action: launcher.exportLogs)
+                Button("Monitor") { showMonitor = true }
             }
             .buttonStyle(.bordered)
 
@@ -207,6 +214,7 @@ struct LauncherView: View {
             }
         }
         .padding()
+        .sheet(isPresented: $showMonitor) { MonitorView(launcher: launcher) }
         .sheet(item: $launcher.sharedLog) { SystemShareSheet(url: $0.url) }
         .onChange(of: scenePhase) {
             if scenePhase == .background { launcher.enteredBackground() }
@@ -221,5 +229,96 @@ struct LauncherView: View {
 
     private func send() {
         if launcher.send(command) { command = "" }
+    }
+}
+
+struct MonitorView: View {
+    @ObservedObject var launcher: Launcher
+    @Environment(\.dismiss) private var dismiss
+    @State private var memory: Double?
+    @State private var cpu: Double?
+    @State private var tps: Double?
+    @State private var mspt: Double?
+    @State private var previous: PumpkinMonitorSample?
+    @State private var previousTime: TimeInterval?
+    @State private var previousCPU: Double?
+    @State private var now = ProcessInfo.processInfo.systemUptime
+
+    private func sample() {
+        let time = ProcessInfo.processInfo.systemUptime
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        memory = result == KERN_SUCCESS ? Double(info.phys_footprint) / 1048576 : nil
+        var usage = rusage()
+        let valid = getrusage(RUSAGE_SELF, &usage) == 0
+        let total = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1e6
+            + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1e6
+        let current = pumpkin_ios_metrics()
+        if let last = previousTime, time > last {
+            let elapsed = time - last
+            cpu = valid ? previousCPU.map { max(0, (total - $0) / elapsed * 100) } : nil
+            if launcher.canSend, let old = previous, current.ticks >= old.ticks, current.nanos >= old.nanos {
+                let ticks = current.ticks - old.ticks
+                tps = Double(ticks) / elapsed
+                mspt = ticks > 0 ? Double(current.nanos - old.nanos) / Double(ticks) / 1e6 : nil
+            } else {
+                tps = nil
+                mspt = nil
+            }
+        }
+        previous = launcher.canSend ? current : nil
+        previousTime = time
+        previousCPU = valid ? total : nil
+        now = time
+    }
+
+    private func formatted(_ value: Double?, unit: String) -> String {
+        guard let value else { return "—" }
+        return String(format: "%.1f", value) + " " + unit
+    }
+
+    private var thermal: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "Normal"
+        case .fair: return "Fair"
+        case .serious: return "Serious"
+        case .critical: return "Critical"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Server") {
+                    LabeledContent("Status", value: launcher.statusText)
+                    LabeledContent("TPS", value: formatted(tps, unit: "ticks/s"))
+                    LabeledContent("MSPT", value: formatted(mspt, unit: "ms"))
+                    LabeledContent("Uptime", value: launcher.uptimeStart.map {
+                        Duration.seconds(max(0, now - $0)).formatted(.time(pattern: .hourMinuteSecond))
+                    } ?? "—")
+                }
+                Section("Resources") {
+                    LabeledContent("App RAM footprint", value: formatted(memory, unit: "MiB"))
+                    LabeledContent("Device RAM", value: formatted(Double(ProcessInfo.processInfo.physicalMemory) / 1048576, unit: "MiB"))
+                    LabeledContent("App CPU", value: formatted(cpu, unit: "%"))
+                    LabeledContent("Thermal state", value: thermal)
+                    Text("CPU is measured across all app threads; 100% equals one fully used core. Device RAM is not the app's memory limit.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Performance")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .task {
+            while !Task.isCancelled {
+                sample()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 }
