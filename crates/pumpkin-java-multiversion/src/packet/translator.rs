@@ -389,6 +389,7 @@ impl PacketTranslator {
             id if id == play::SET_OBJECTIVE.current() => chat::set_objective_from_current,
             id if id == play::SET_SCORE.current() => chat::set_score_from_current,
             id if id == play::OPEN_SIGN_EDITOR.current() => chat::open_sign_editor_from_current,
+            id if id == play::DAMAGE_EVENT.current() => registry::damage_event_from_current,
             id if id == play::UPDATE_MOB_EFFECT.current() => chat::update_mob_effect_from_current,
             id if id == play::REMOVE_MOB_EFFECT.current() => chat::remove_mob_effect_from_current,
             id if id == play::BLOCK_EVENT.current() => chat::block_event_from_current,

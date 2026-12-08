@@ -3,7 +3,7 @@
 use crate::legacy::LegacyRegistryNbt;
 use pumpkin_protocol::{
     VarInt,
-    ser::{NetworkReadSliceExt, NetworkWriteExt},
+    ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt},
 };
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -158,6 +158,44 @@ pub fn client_lacks_registry(registry: &str, version: JavaMinecraftVersion) -> b
         && names_for(version).is_some_and(|names| !names.iter().any(|(id, _)| *id == registry))
 }
 
+/// Looks up the target id of one entry without allocating a remap table.
+#[must_use]
+pub fn remap_entry(
+    registry: &str,
+    id: u32,
+    version: JavaMinecraftVersion,
+    fallback: &str,
+) -> Option<u32> {
+    let (_, target) = names_for(version)?
+        .iter()
+        .find(|(name, _)| *name == registry)?;
+    let current = current_names(registry)?;
+    let client_id = |entry| target.iter().position(|name| *name == entry);
+    let mapped = current.get(id as usize).and_then(|entry| client_id(*entry));
+    Some(mapped.or_else(|| client_id(fallback)).unwrap_or(0) as u32)
+}
+
+/// DAMAGE_EVENT carries a damage type from a synced registry.
+pub fn damage_event_from_current(
+    mut payload: &[u8],
+    version: JavaMinecraftVersion,
+) -> Option<Vec<u8>> {
+    let entity = payload.get_var_int().ok()?;
+    let current = payload.get_var_int().ok()?;
+    let damage = remap_entry(
+        "damage_type",
+        u32::try_from(current.0).ok()?,
+        version,
+        "generic",
+    )
+    .map_or(current, |id| VarInt(id as i32));
+    let mut out = Vec::with_capacity(10 + payload.len());
+    out.write_var_int(&entity).ok()?;
+    out.write_var_int(&damage).ok()?;
+    out.extend_from_slice(payload);
+    Some(out)
+}
+
 /// 26.3 registry ids mapped to the client's by entry name.
 pub struct IdRemap {
     /// Indexed by the 26.3 id.
@@ -240,7 +278,7 @@ pub fn id_remap_or_drop(registry: &str, version: JavaMinecraftVersion) -> Option
 /// REGISTRY_DATA: swaps 26.3's entries for the client version's vanilla ones.
 /// `None` when the client does not sync this registry and the packet must be dropped.
 // TODO: datapack damage types merged by core are lost; merge them into the version's list.
-// TODO: play packets still carry 26.3 ids of dimension types, damage types, variants and
+// TODO: play packets still carry 26.3 ids of dimension types, some variants and
 // enchantments; remap them with `id_remap` where the orders differ.
 #[must_use]
 pub fn registry_data_from_current(
@@ -296,6 +334,21 @@ mod tests {
         let needle = b"natural_mob_spawns";
         assert!(!out.windows(needle.len()).any(|w| w == needle));
         assert!(out.len() > 1000);
+    }
+
+    #[test]
+    fn damage_type_ids_follow_the_1_21_11_registry() {
+        let version = JavaMinecraftVersion::V_1_21_11;
+        // 26.3 inserts sulfur_cube_hot directly before sweet_berry_bush.
+        let suffix = [0, 0, 0]; // No cause, direct entity or source position.
+        for (id, mapped) in [(43, 42), (42, 18)] {
+            let input = [7, id, suffix[0], suffix[1], suffix[2]];
+            let expected = [7, mapped, suffix[0], suffix[1], suffix[2]];
+            assert_eq!(
+                damage_event_from_current(&input, version).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]

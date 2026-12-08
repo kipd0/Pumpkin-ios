@@ -1,6 +1,10 @@
 //! Biome ids in chunk sections.
 
+use std::sync::OnceLock;
+
 use pumpkin_util::version::JavaMinecraftVersion;
+
+use crate::legacy::ids::VERSIONS;
 
 use super::{
     ceil_log2,
@@ -57,7 +61,16 @@ pub struct BiomeRemap(Option<IdRemap>);
 
 impl BiomeRemap {
     #[must_use]
-    pub fn new(version: JavaMinecraftVersion) -> Self {
+    pub fn for_version(version: JavaMinecraftVersion) -> &'static Self {
+        static REMAPS: [OnceLock<BiomeRemap>; VERSIONS] = [const { OnceLock::new() }; VERSIONS];
+        static IDENTITY: BiomeRemap = BiomeRemap(None);
+
+        REMAPS
+            .get(version as usize)
+            .map_or(&IDENTITY, |entry| entry.get_or_init(|| Self::new(version)))
+    }
+
+    fn new(version: JavaMinecraftVersion) -> Self {
         if version < JavaMinecraftVersion::V_1_16
             && let Some(current) = current_names("worldgen/biome")
         {

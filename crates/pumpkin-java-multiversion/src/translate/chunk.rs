@@ -125,7 +125,7 @@ fn skip_block_entities(read: &mut &[u8]) -> Option<()> {
 }
 
 fn decode_sections(mut data: &[u8], version: JavaMinecraftVersion) -> Option<Vec<DecodedSection>> {
-    let biome_remap = BiomeRemap::new(version);
+    let biome_remap = BiomeRemap::for_version(version);
     let mut out = Vec::new();
     while !data.is_empty() {
         let block_count = data.get_i16_be().ok()?;
@@ -601,7 +601,7 @@ fn sections(
     version: JavaMinecraftVersion,
 ) -> Option<Vec<u8>> {
     let palette_format = PaletteFormat::of(version);
-    let biome_remap = BiomeRemap::new(version);
+    let biome_remap = BiomeRemap::for_version(version);
     let blocks = Container {
         entries: 4096,
         max_indirect_bits: 8,
@@ -624,7 +624,7 @@ fn sections(
             out.write_i16_be(fluid_count).ok()?;
         }
         let block_longs = palette::translate(&mut data, &mut out, &blocks, palette_format)?;
-        let biome_longs = palette::translate(&mut data, &mut out, &biomes, palette_format)?;
+        let biome_longs = palette::translate(&mut data, &mut out, biomes, palette_format)?;
         storage_len_bytes +=
             VarInt(block_longs as i32).written_size() + VarInt(biome_longs as i32).written_size();
     }
@@ -727,7 +727,7 @@ mod tests {
             biome: &identity,
             block_entity: &identity,
         });
-        let biomes = BiomeRemap::new(version);
+        let biomes = BiomeRemap::for_version(version);
         let expected = chunk(&Ids {
             fluid_count: false,
             block: &|id| block::remap_state(id, version),

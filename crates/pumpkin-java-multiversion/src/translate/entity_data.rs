@@ -14,7 +14,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 use crate::translate::{
     block::remap_state, item::write_item_for_version, nbt::split_network_nbt,
-    particle::write_particle, registry::id_remap,
+    particle::write_particle, registry::remap_entry,
 };
 
 pub struct EntityDataTables {
@@ -187,7 +187,7 @@ fn variant_registry(serializer: i32) -> Option<&'static str> {
 }
 
 fn remap_registry_id(registry: &str, id: i32, version: JavaMinecraftVersion) -> i32 {
-    id_remap(registry, version, "").map_or(id, |remap| remap.get(id as u32) as i32)
+    remap_entry(registry, id as u32, version, "").map_or(id, |mapped| mapped as i32)
 }
 
 /// Reads one 26.3 value and writes it for `version`. `None` for values that are not

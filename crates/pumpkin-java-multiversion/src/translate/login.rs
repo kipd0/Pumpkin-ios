@@ -188,7 +188,7 @@ mod tests {
             ids::clientbound::login::HELLO.to_id(JavaMinecraftVersion::V_1_7_6)
         );
         // Server id, then the key and token with short lengths
-        let mut slice = out.as_ref();
+        let mut slice: &[u8] = out.as_ref();
         assert_eq!(&*slice.get_str().unwrap(), "");
         for expected in [&b"public_key_bytes"[..], b"tokn"] {
             let len = slice.get_i16_be().unwrap() as usize;
@@ -212,7 +212,7 @@ mod tests {
     fn login_success_outgoing_1_15_writes_uuid_string() {
         let (uuid, payload) = login_success_payload();
         let out = login_success_from_current(&payload, JavaMinecraftVersion::V_1_15).unwrap();
-        let mut slice = out.as_ref();
+        let mut slice: &[u8] = out.as_ref();
         assert_eq!(slice.get_str_borrowed().unwrap(), uuid.to_string());
         assert_eq!(slice.get_str_borrowed().unwrap(), "Steve");
         assert!(slice.is_empty());
