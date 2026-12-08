@@ -2,9 +2,12 @@ import SwiftUI
 import UIKit
 
 @main
+@MainActor
 struct PumpkinApp: App {
+    @StateObject private var launcher = Launcher()
+
     var body: some Scene {
-        WindowGroup { LauncherView() }
+        WindowGroup { LauncherView(launcher: launcher) }
     }
 }
 
@@ -26,8 +29,8 @@ final class Launcher: ObservableObject {
     }
 
     var canStart: Bool { !working }
-    var canStop: Bool { status == PumpkinStarting || status == PumpkinRunning }
-    var canSend: Bool { status == PumpkinRunning }
+    var canStop: Bool { status == Int32(PumpkinStarting) || status == Int32(PumpkinRunning) }
+    var canSend: Bool { status == Int32(PumpkinRunning) }
     var statusText: String {
         switch status {
         case Int32(PumpkinStarting): "Starting"
@@ -103,7 +106,7 @@ final class Launcher: ObservableObject {
                 _ = pumpkin_ios_stop()
             } else {
                 let actual = pumpkin_ios_status()
-                if actual == PumpkinStarting || actual == PumpkinRunning || actual == PumpkinStopping {
+                if actual == Int32(PumpkinStarting) || actual == Int32(PumpkinRunning) || actual == Int32(PumpkinStopping) {
                     status = actual
                 }
             }
@@ -161,7 +164,7 @@ struct SystemShareSheet: UIViewControllerRepresentable {
 }
 
 struct LauncherView: View {
-    @StateObject private var launcher = Launcher()
+    @ObservedObject var launcher: Launcher
     @State private var command = ""
     @Environment(\.scenePhase) private var scenePhase
 

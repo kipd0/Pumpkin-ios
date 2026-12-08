@@ -606,9 +606,16 @@ impl PumpkinServer {
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
         self.server.stop();
-        let ticker = self.ticker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let ticker = self
+            .ticker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(ticker) = ticker
-            && !matches!(tokio::task::spawn_blocking(move || ticker.join()).await, Ok(Ok(())))
+            && !matches!(
+                tokio::task::spawn_blocking(move || ticker.join()).await,
+                Ok(Ok(()))
+            )
         {
             error!("Server ticker failed before shutdown");
         }

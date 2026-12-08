@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, MutexGuard, Once},
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -45,11 +45,14 @@ static LOG: Mutex<Option<File>> = Mutex::new(None);
 static INITIALIZE: Once = Once::new();
 
 fn session() -> MutexGuard<'static, Session> {
-    SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    SESSION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn log_file() -> MutexGuard<'static, Option<File>> {
-    LOG.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn log_line(line: &str, sync: bool) {
@@ -69,7 +72,12 @@ fn open_session_log(documents: &Path) -> Result<()> {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         fs::rename(&latest, directory.join(format!("session-{stamp}.log")))?;
     }
-    *log_file() = Some(OpenOptions::new().create_new(true).append(true).open(latest)?);
+    *log_file() = Some(
+        OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(latest)?,
+    );
     Ok(())
 }
 
@@ -98,28 +106,41 @@ impl ConsoleCapture {
         }
         // SAFETY: Both descriptors came from a successful pipe call.
         let (mut read, write) = unsafe {
-            (File::from_raw_fd(descriptors[0]), File::from_raw_fd(descriptors[1]))
+            (
+                File::from_raw_fd(descriptors[0]),
+                File::from_raw_fd(descriptors[1]),
+            )
         };
-        let reader = thread::Builder::new().name("Pumpkin-Console".into()).spawn(move || {
-            use std::io::Read;
-            let mut bytes = [0; 8192];
-            loop {
-                match read.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        if let Some(file) = log_file().as_mut() {
-                            let _ = file.write_all(&bytes[..count]);
+        let reader = thread::Builder::new()
+            .name("Pumpkin-Console".into())
+            .spawn(move || {
+                use std::io::Read;
+                let mut bytes = [0; 8192];
+                let mut last_sync = Instant::now();
+                loop {
+                    match read.read(&mut bytes) {
+                        Ok(0) => break,
+                        Ok(count) => {
+                            if let Some(file) = log_file().as_mut() {
+                                let _ = file.write_all(&bytes[..count]);
+                                if last_sync.elapsed() >= Duration::from_secs(1) {
+                                    let _ = file.sync_data();
+                                    last_sync = Instant::now();
+                                }
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => {
+                            log_line(&format!("[iOS] Console capture failed: {error}"), true);
+                            break;
                         }
                     }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => {
-                        log_line(&format!("[iOS] Console capture failed: {error}"), true);
-                        break;
-                    }
                 }
-            }
-        })?;
-        let capture = Self { saved, reader: Some(reader) };
+            })?;
+        let capture = Self {
+            saved,
+            reader: Some(reader),
+        };
         for fd in [1, 2] {
             // SAFETY: write owns the pipe descriptor and dup2 replaces a standard stream.
             if unsafe { libc::dup2(write.as_raw_fd(), fd) } < 0 {
@@ -151,7 +172,10 @@ impl Drop for ConsoleCapture {
 }
 
 fn stop(active: &mut Session) -> bool {
-    if !matches!(active.status, Status::Starting | Status::Running | Status::Stopping) {
+    if !matches!(
+        active.status,
+        Status::Starting | Status::Running | Status::Stopping
+    ) {
         return false;
     }
     active.status = Status::Stopping;
@@ -175,7 +199,13 @@ fn run(documents: &Path) -> Result<()> {
             .try_init();
         let _ = rustls::crypto::ring::default_provider().install_default();
         std::panic::set_hook(Box::new(|info| {
-            log_line(&format!("PANIC: {info}\n{}", std::backtrace::Backtrace::force_capture()), true);
+            log_line(
+                &format!(
+                    "PANIC: {info}\n{}",
+                    std::backtrace::Backtrace::force_capture()
+                ),
+                true,
+            );
             let mut active = session();
             active.panicked = true;
             stop(&mut active);
@@ -205,11 +235,20 @@ fn run(documents: &Path) -> Result<()> {
         let vanilla_data = VanillaData::load();
         log_line("[iOS] Opening worlds and binding Minecraft sockets", true);
         let server = PumpkinServer::new(
-            config.basic, config.advanced, config.telemetry, vanilla_data, Vec::new(), false,
-        ).await.context("initialize Pumpkin")?;
+            config.basic,
+            config.advanced,
+            config.telemetry,
+            vanilla_data,
+            Vec::new(),
+            false,
+        )
+        .await
+        .context("initialize Pumpkin")?;
 
         if let Some(listener) = &server.tcp_listener {
-            tracing::info!("Java server listening on {}", listener.local_addr()?);
+            if let Ok(address) = listener.local_addr() {
+                tracing::info!("Java server listening on {address}");
+            }
         }
 
         let (sender, mut receiver) = mpsc::channel(32);
@@ -278,7 +317,11 @@ pub unsafe extern "C" fn pumpkin_ios_run(documents: *const c_char) -> i32 {
     let failed = active.panicked || !matches!(result, Ok(Ok(())));
     active.server = None;
     active.commands = None;
-    active.status = if failed { Status::Failed } else { Status::Stopped };
+    active.status = if failed {
+        Status::Failed
+    } else {
+        Status::Stopped
+    };
     i32::from(failed)
 }
 
@@ -286,7 +329,10 @@ pub unsafe extern "C" fn pumpkin_ios_run(documents: *const c_char) -> i32 {
 pub extern "C" fn pumpkin_ios_status() -> i32 {
     let active = session();
     if active.status == Status::Running
-        && active.server.as_ref().is_some_and(|server| server.stop_token.is_cancelled())
+        && active
+            .server
+            .as_ref()
+            .is_some_and(|server| server.stop_token.is_cancelled())
     {
         return Status::Stopping as i32;
     }
@@ -314,6 +360,9 @@ pub unsafe extern "C" fn pumpkin_ios_command(command: *const c_char) -> bool {
     // SAFETY: The Swift caller passes a valid temporary C string.
     let command = unsafe { CStr::from_ptr(command) }.to_string_lossy();
     let command = command.trim().trim_start_matches('/');
-    !command.is_empty() && session().commands.as_ref()
-        .is_some_and(|sender| sender.try_send(command.to_owned()).is_ok())
+    !command.is_empty()
+        && session()
+            .commands
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(command.to_owned()).is_ok())
 }
